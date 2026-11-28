@@ -1,0 +1,9 @@
+torch>=2.2.0
+torchvision>=0.17.0
+numpy
+scikit-learn
+statsmodels
+matplotlib
+transformers
+huggingface_hub
+gradio>=4.0.0
