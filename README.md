@@ -226,6 +226,7 @@ multimodal-ghn/
 │   ├── 03_unseen_dataset_adaptation_race.png
 │   ├── 04_synthesized_filters_seen_vs_unseen.png
 │   └── 05_dataset_and_node_latent_space.png
+├── dataset_encoder.py          # Stage-1 multimodal dataset encoder
 ├── graph_hypernet.py           # Model definitions, graph builder, decoder, and training loop
 ├── inference.py         # CLI inference, Hugging Face export, and custom dataset API
 ├── app.py               # Gradio interface
@@ -240,7 +241,7 @@ multimodal-ghn/
 ### 1. Install Dependencies
 
 ```bash
-git clone https://github.com/Kokasospoperor/multimodal-ghn.git
+git clone https://github.com/kasperrey/multimodal-ghn.git
 cd multimodal-ghn
 pip install -r requirements.txt
 ```
@@ -318,6 +319,9 @@ python inference.py --repo-id Kokasospoperor/multimodal-ghn --task-id 102 --arch
 
 # Transformer-64 on unseen SolarSunspots
 python inference.py --repo-id Kokasospoperor/multimodal-ghn --task-id 103 --arch Transformer-64
+
+# Optional: auto-tune Ridge lambda with grouped 5-fold CV and compare against Random Init + Ridge
+python inference.py --task-id 100 --arch WideResNet2D --ridge-cv group_cv --compare-random
 ```
 
 ### 4. Launch the Gradio Interface
@@ -398,5 +402,5 @@ Increasing the meta-training set from 31 tasks to 50 or more datasets would also
 
 ## Links
 
-- [GitHub Repository](https://github.com/Kokasospoperor/multimodal-ghn)
+- [GitHub Repository](https://github.com/kasperrey/multimodal-ghn)
 - [Hugging Face Model](https://huggingface.co/Kokasospoperor/multimodal-ghn)

@@ -505,10 +505,11 @@ class FrozenTimeSeriesBackbone(nn.Module):
     mapping (N, 1, 128) series into L2-normalized 512-d embeddings.
     """
 
-    def __init__(self, out_dim: int = 512, chunk_size: int = 256):
+    def __init__(self, out_dim: int = 512, chunk_size: int = 256, init_seed: int = 202501):
         super().__init__()
         self.out_dim = out_dim
         self.chunk_size = chunk_size
+        self.init_seed = init_seed
 
         self.conv_k3 = nn.Conv1d(1, 96, kernel_size=3, padding=1, dilation=1, bias=False)
         self.conv_k7 = nn.Conv1d(1, 96, kernel_size=7, padding=6, dilation=2, bias=False)
@@ -516,10 +517,11 @@ class FrozenTimeSeriesBackbone(nn.Module):
         # 288 temporal conv features (3 * 96) + 224 spectral features = 512
         self.spec_proj = nn.Linear(65, out_dim - 288, bias=False)
 
-        nn.init.kaiming_normal_(self.conv_k3.weight)
-        nn.init.kaiming_normal_(self.conv_k7.weight)
-        nn.init.kaiming_normal_(self.conv_k15.weight)
-        nn.init.orthogonal_(self.spec_proj.weight)
+        gen = torch.Generator().manual_seed(init_seed)
+        nn.init.kaiming_normal_(self.conv_k3.weight, generator=gen)
+        nn.init.kaiming_normal_(self.conv_k7.weight, generator=gen)
+        nn.init.kaiming_normal_(self.conv_k15.weight, generator=gen)
+        nn.init.orthogonal_(self.spec_proj.weight, generator=gen)
 
         for p in self.parameters():
             p.requires_grad = False
