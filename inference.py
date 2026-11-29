@@ -34,6 +34,7 @@ from graph_hypernet import (
     _load_multi_text_domain,
     _texts_to_semantic_seq,
     evaluate_accuracy,
+    fit_random_backbone_with_ridge,
     sample_balanced_support,
     synthesize_complete_model,
 )
@@ -77,7 +78,7 @@ class _RemappedSubset(torch.utils.data.Dataset):
 
 
 def load_ghn_and_centroids(
-        repo_id: str = "YOUR_USERNAME/multimodal-ghn-v10",
+        repo_id: str = "Kokasospoperor/multimodal-ghn",
         local_ckpt: str = "./multimodal_ghn_ridge_scaled_v10.pt",
 ) -> Tuple[DatasetConditionedGHN, Dict[int, torch.Tensor]]:
     """Loads `DatasetConditionedGHN` + precomputed `z_eval_centroids` without re-running encoders."""
@@ -108,7 +109,7 @@ def load_ghn_and_centroids(
 def load_single_task_data(
         task_id: int,
         encoder_ckpt: str = "./best_multimodal_dataset_encoder.pt",
-        repo_id: str = "YOUR_USERNAME/multimodal-ghn-v10",
+        repo_id: str = "Kokasospoperor/multimodal-ghn",
 ) -> Tuple[DataLoader, Tuple[torch.Tensor, torch.Tensor]]:
     """Loads ONLY the requested task's test DataLoader and support pool (caches text tasks to disk)."""
     tf_gray = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.5,), (0.5,))])
@@ -183,7 +184,7 @@ def load_single_task_data(
 def export_local_ckpt_to_hub(
         local_ckpt: str = "./multimodal_ghn_ridge_scaled_v10.pt",
         encoder_ckpt: str = "./best_multimodal_dataset_encoder.pt",
-        repo_id: str = "YOUR_USERNAME/multimodal-ghn-v10",
+        repo_id: str = "Kokasospoperor/multimodal-ghn",
         push: bool = False,
 ) -> None:
     """Exports `DatasetConditionedGHN` + `z_eval_centroids.pt` for instant Hub loading."""
@@ -273,12 +274,24 @@ def synthesize_for_custom_dataset(
 
 def main():
     parser = argparse.ArgumentParser(description="Fast Doubly Zero-Shot Multimodal GHN v10 Inference")
-    parser.add_argument("--repo-id", type=str, default="YOUR_USERNAME/multimodal-ghn-v10")
+    parser.add_argument("--repo-id", type=str, default="Kokasospoperor/multimodal-ghn")
     parser.add_argument("--local-ckpt", type=str, default="./multimodal_ghn_ridge_scaled_v10.pt")
     parser.add_argument("--encoder-ckpt", type=str, default="./best_multimodal_dataset_encoder.pt")
     parser.add_argument("--task-id", type=int, default=101, help="100=KMNIST, 101=CIFAR100-5Way, 102=Text-MedRel, 103=SolarSunspots")
     parser.add_argument("--arch", type=str, default="WideResNet2D")
     parser.add_argument("--k-shot", type=int, default=48)
+    parser.add_argument(
+        "--ridge-cv",
+        type=str,
+        choices=["none", "group_cv", "loocv"],
+        default="none",
+        help="Optional CV auto-tuning for the Ridge head (group_cv avoids augmented-copy leakage).",
+    )
+    parser.add_argument(
+        "--compare-random",
+        action="store_true",
+        help="Also evaluate a Kaiming random-init backbone with the same Ridge head as a control.",
+    )
     parser.add_argument("--save-out", type=str, default="./synthesized_target_model.pt")
     parser.add_argument("--export-hub", action="store_true")
     parser.add_argument("--push-hub", action="store_true")
@@ -300,7 +313,15 @@ def main():
 
     t_synth = time.perf_counter()
     synth_model = synthesize_complete_model(
-        ghn, raw_model.to(DEVICE), z_eval_centroids[args.task_id], x_supp, y_supp, num_classes, modality, task_id=args.task_id
+        ghn,
+        raw_model.to(DEVICE),
+        z_eval_centroids[args.task_id],
+        x_supp,
+        y_supp,
+        num_classes,
+        modality,
+        task_id=args.task_id,
+        ridge_cv=args.ridge_cv,
     )
     synth_ms = (time.perf_counter() - t_synth) * 1000.0
 
@@ -308,8 +329,16 @@ def main():
     total_s = time.perf_counter() - t_start
     print(
         f"[{meta['name']} | {args.arch}] Loaded in {total_s:.2f}s | Synthesized in {synth_ms:.1f} ms | "
-        f"Zero-Shot Test Accuracy: {acc:.2f}% (Chance: {100.0 / num_classes:.1f}%)"
+        f"Zero-Shot Test Accuracy: {acc:.2f}% (Chance: {100.0 / num_classes:.1f}%, ridge_cv={args.ridge_cv})"
     )
+
+    if args.compare_random:
+        rand_raw = build_target_architecture(args.arch, meta["in_shape"], num_classes)
+        rand_model = fit_random_backbone_with_ridge(
+            rand_raw, x_supp, y_supp, num_classes, modality=modality, task_id=args.task_id, ridge_cv=args.ridge_cv
+        )
+        rand_acc = evaluate_accuracy(rand_model, test_loader, modality=modality, task_id=args.task_id, use_tta=True)
+        print(f"  Random Kaiming + Ridge Baseline: {rand_acc:.2f}% | GHN Gain: {acc - rand_acc:+.2f}%")
 
     torch.save(
         {

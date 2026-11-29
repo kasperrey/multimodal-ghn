@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+data/
+hf_multimodal_ghn_v10/
+.venv/
+.DS_Store

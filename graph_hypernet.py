@@ -212,20 +212,22 @@ class FrozenTextBackbone(nn.Module):
 class FrozenTimeSeriesBackbone(nn.Module):
     """Frozen multi-scale dilated 1D-Conv + FFT spectral feature extractor (512-d)."""
 
-    def __init__(self, out_dim: int = 512, chunk_size: int = 256):
+    def __init__(self, out_dim: int = 512, chunk_size: int = 256, init_seed: int = 202501):
         super().__init__()
         self.out_dim = out_dim
         self.chunk_size = chunk_size
+        self.init_seed = init_seed
 
         self.conv_k3 = nn.Conv1d(1, 96, kernel_size=3, padding=1, dilation=1, bias=False)
         self.conv_k7 = nn.Conv1d(1, 96, kernel_size=7, padding=6, dilation=2, bias=False)
         self.conv_k15 = nn.Conv1d(1, 96, kernel_size=15, padding=28, dilation=4, bias=False)
         self.spec_proj = nn.Linear(65, out_dim - 288, bias=False)
 
-        nn.init.kaiming_normal_(self.conv_k3.weight)
-        nn.init.kaiming_normal_(self.conv_k7.weight)
-        nn.init.kaiming_normal_(self.conv_k15.weight)
-        nn.init.orthogonal_(self.spec_proj.weight)
+        gen = torch.Generator().manual_seed(init_seed)
+        nn.init.kaiming_normal_(self.conv_k3.weight, generator=gen)
+        nn.init.kaiming_normal_(self.conv_k7.weight, generator=gen)
+        nn.init.kaiming_normal_(self.conv_k15.weight, generator=gen)
+        nn.init.orthogonal_(self.spec_proj.weight, generator=gen)
 
         for param in self.parameters():
             param.requires_grad = False
@@ -1333,7 +1335,7 @@ class ResBlock2D(nn.Module):
         self.norm2 = nn.GroupNorm(min(8, out_c), out_c, affine=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        shortcut = F.avg_pool2d(x, kernel_size=2, stride=2) if self.downsample else x
+        shortcut = F.avg_pool2d(x, kernel_size=2, stride=2, ceil_mode=True) if self.downsample else x
         if self.out_c > self.in_c:
             shortcut = F.pad(shortcut, (0, 0, 0, 0, 0, self.out_c - self.in_c))
         h = F.relu(self.norm1(self.conv1(x)))
@@ -2415,6 +2417,192 @@ def _extract_features_chunked(model: nn.Module, x: torch.Tensor, chunk_size: int
     return torch.cat([model(x[i : i + chunk_size]) for i in range(0, x.size(0), chunk_size)], dim=0)
 
 
+@torch.no_grad()
+def fit_loocv_ridge(
+        h_supp: torch.Tensor,
+        y_supp: torch.Tensor,
+        num_classes: int,
+        beta_norm: float = 0.20,
+        r_scale: float = 10.0,
+        lam_grid: Tuple[float, ...] = (1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1.0, 3.0, 10.0, 30.0),
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Closed-form analytical Leave-One-Out CV Ridge via a single SVD."""
+    h_f = h_supp.float()
+    device = h_f.device
+    feat_mean = h_f.mean(dim=0, keepdim=True)
+    feat_std = h_f.std(dim=0, keepdim=True, unbiased=False).clamp(min=1e-3)
+    beta_t = torch.tensor(float(beta_norm), device=device, dtype=torch.float32)
+    h_norm = DatasetConditionedGHN.normalize_hybrid_features(h_f, feat_mean, feat_std, beta_t)
+
+    y_raw = F.one_hot(y_supp, num_classes=num_classes).float()
+    y_c = y_raw - y_raw.mean(dim=0, keepdim=True)
+
+    u, s, vh = torch.linalg.svd(h_norm, full_matrices=False)
+    s2 = s.pow(2)
+    uty = u.T @ y_c
+    u2 = u.pow(2)
+    s2_scale = float(s2.mean().item()) + 1e-6
+
+    best_loo = float("inf")
+    best_lam = s2_scale
+    for mult in lam_grid:
+        lam = float(mult) * s2_scale
+        filt = s2 / (s2 + lam)
+        y_hat = u @ (filt.unsqueeze(1) * uty)
+        h_diag = (u2 * filt.unsqueeze(0)).sum(dim=1).clamp(max=0.999)
+        loo_err = ((y_c - y_hat) / (1.0 - h_diag).unsqueeze(1)).pow(2).mean().item()
+        if loo_err < best_loo:
+            best_loo = loo_err
+            best_lam = lam
+
+    w_ridge = (vh.T @ ((s / (s2 + best_lam)).unsqueeze(1) * uty)).T
+    w_out = F.normalize(w_ridge, p=2, dim=-1) * r_scale
+    return w_out, feat_mean.squeeze(0), feat_std.squeeze(0), beta_t
+
+
+@torch.no_grad()
+def fit_group_cv_ridge(
+        h_supp: torch.Tensor,
+        y_supp: torch.Tensor,
+        num_classes: int,
+        n_orig: Optional[int] = None,
+        n_folds: int = 5,
+        beta_grid: Tuple[float, ...] = (0.0, 0.20, 0.45),
+        r_scale: float = 10.0,
+        lam_grid: Tuple[float, ...] = (1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1.0, 3.0, 10.0, 30.0, 100.0),
+        alpha_grid: Tuple[float, ...] = (0.0, 0.15, 0.30),
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Grouped K-Fold CV Ridge keeping all augmented copies of each original support sample in the same fold."""
+    n_total = h_supp.size(0)
+    if n_orig is None or n_orig <= 0 or n_orig >= n_total or (n_total % n_orig != 0):
+        return fit_loocv_ridge(h_supp, y_supp, num_classes, beta_norm=0.20, r_scale=r_scale)
+
+    h_f = h_supp.float()
+    device = h_f.device
+    feat_mean = h_f.mean(dim=0, keepdim=True)
+    feat_std = h_f.std(dim=0, keepdim=True, unbiased=False).clamp(min=1e-3)
+    y_raw = F.one_hot(y_supp, num_classes=num_classes).float()
+    y_c = y_raw - y_raw.mean(dim=0, keepdim=True)
+
+    n_augs = n_total // n_orig
+    y_orig = y_supp[:n_orig]
+    orig_folds = torch.zeros(n_orig, dtype=torch.long, device=device)
+    for c in range(num_classes):
+        c_idx = (y_orig == c).nonzero(as_tuple=True)[0]
+        if c_idx.numel() > 0:
+            orig_folds[c_idx] = torch.arange(c_idx.numel(), device=device) % n_folds
+    fold_ids = orig_folds.repeat(n_augs)
+
+    dim = h_f.size(1)
+    eye_d = torch.eye(dim, device=device, dtype=torch.float32)
+
+    best_score = -1e9
+    best_beta, best_lam, best_alpha = 0.20, 1e-2, 0.0
+
+    for beta_val in beta_grid:
+        beta_t = torch.tensor(float(beta_val), device=device, dtype=torch.float32)
+        h_norm = DatasetConditionedGHN.normalize_hybrid_features(h_f, feat_mean, feat_std, beta_t)
+
+        fold_cache = []
+        for f_idx in range(n_folds):
+            val_m = fold_ids == f_idx
+            tr_m = ~val_m
+            if val_m.sum() == 0 or tr_m.sum() == 0:
+                continue
+            h_tr, y_tr, y_raw_tr = h_norm[tr_m], y_c[tr_m], y_raw[tr_m]
+            orig_va_m = val_m.clone()
+            orig_va_m[n_orig:] = False
+            h_va, y_va = (h_norm[orig_va_m], y_supp[orig_va_m]) if orig_va_m.any() else (h_norm[val_m], y_supp[val_m])
+
+            n_tr = float(h_tr.size(0))
+            gram = (h_tr.T @ h_tr) / n_tr
+            hty = (h_tr.T @ y_tr) / n_tr
+            evals, evecs = torch.linalg.eigh(gram)
+            evals = evals.clamp(min=0.0)
+            et_hty = evecs.T @ hty
+            w_proto_f = F.normalize(
+                (y_raw_tr.T @ h_tr) / y_raw_tr.sum(dim=0).unsqueeze(1).clamp(min=1.0), p=2, dim=-1
+            )
+            fold_cache.append((evals, evecs, et_hty, w_proto_f, h_va, y_va))
+
+        if not fold_cache:
+            continue
+
+        mean_ev = float(sum(fc[0].mean().item() for fc in fold_cache) / len(fold_cache)) + 1e-6
+        for mult in lam_grid:
+            lam = float(mult) * mean_ev
+            for alpha in alpha_grid:
+                correct, total, ce_sum = 0, 0, 0.0
+                for evals, evecs, et_hty, w_proto_f, h_va, y_va in fold_cache:
+                    w_r = (evecs @ (et_hty / (evals + lam).unsqueeze(1))).T
+                    w_ru = F.normalize(w_r, p=2, dim=-1)
+                    w_cand = F.normalize((1.0 - alpha) * w_ru + alpha * w_proto_f, p=2, dim=-1) * r_scale
+                    logits = F.linear(h_va, w_cand)
+                    correct += int((logits.argmax(dim=1) == y_va).sum().item())
+                    total += int(y_va.size(0))
+                    ce_sum += float(F.cross_entropy(logits, y_va, reduction="sum").item())
+                score = (correct / max(1, total)) - 0.05 * (ce_sum / max(1, total))
+                if score > best_score:
+                    best_score = score
+                    best_beta, best_lam, best_alpha = float(beta_val), lam, float(alpha)
+
+    beta_t = torch.tensor(best_beta, device=device, dtype=torch.float32)
+    h_norm = DatasetConditionedGHN.normalize_hybrid_features(h_f, feat_mean, feat_std, beta_t)
+    n_all = float(h_norm.size(0))
+    w_r = torch.linalg.solve((h_norm.T @ h_norm) / n_all + best_lam * eye_d, (h_norm.T @ y_c) / n_all).T
+    w_ru = F.normalize(w_r, p=2, dim=-1)
+    if best_alpha > 0.0:
+        w_proto = F.normalize((y_raw.T @ h_norm) / y_raw.sum(dim=0).unsqueeze(1).clamp(min=1.0), p=2, dim=-1)
+        w_out = F.normalize((1.0 - best_alpha) * w_ru + best_alpha * w_proto, p=2, dim=-1) * r_scale
+    else:
+        w_out = w_ru * r_scale
+    return w_out, feat_mean.squeeze(0), feat_std.squeeze(0), beta_t
+
+
+def _fit_ridge_head(
+        ghn: Optional[DatasetConditionedGHN],
+        h_supp: torch.Tensor,
+        y_supp: torch.Tensor,
+        num_classes: int,
+        z_aug: Optional[torch.Tensor],
+        ridge_cv: str,
+        n_orig: Optional[int],
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    if ridge_cv == "group_cv":
+        return fit_group_cv_ridge(h_supp, y_supp, num_classes, n_orig=n_orig)
+    if ridge_cv == "loocv":
+        return fit_loocv_ridge(h_supp, y_supp, num_classes)
+    assert ghn is not None, "ghn is required when ridge_cv='none'"
+    return ghn.build_ridge_weights(h_supp, y_supp, num_classes, z_dataset=z_aug)
+
+
+@torch.no_grad()
+def fit_random_backbone_with_ridge(
+        model: nn.Module,
+        x_supp: torch.Tensor,
+        y_supp: torch.Tensor,
+        num_classes: int,
+        modality: str = "vision",
+        task_id: Optional[int] = None,
+        ridge_cv: str = "group_cv",
+) -> nn.Module:
+    """Control baseline: standard Kaiming random init backbone with the same Ridge head."""
+    model = model.to(DEVICE).eval()
+    refs = _get_parameterized_layer_refs(model)
+    last_parent, last_name, _ = refs[-1]
+    setattr(last_parent, last_name, nn.Identity())
+
+    x_s_dev, y_s_dev = x_supp.to(DEVICE), y_supp.to(DEVICE)
+    x_aug, y_aug = augment_support_set(x_s_dev, y_s_dev, modality, task_id=task_id, compact_train=False)
+    h_supp = _extract_features_chunked(model, x_aug, chunk_size=256)
+    mode = "group_cv" if ridge_cv == "none" else ridge_cv
+    w_ridge, feat_mean, feat_std, beta_norm = _fit_ridge_head(
+        None, h_supp, y_aug, num_classes, None, mode, n_orig=x_s_dev.size(0)
+    )
+    setattr(last_parent, last_name, NormalizedRidgeHead(w_ridge, feat_mean, feat_std, beta_norm).to(DEVICE))
+    return model
+
+
 def synthesize_complete_model(
         ghn: DatasetConditionedGHN,
         model: nn.Module,
@@ -2425,6 +2613,7 @@ def synthesize_complete_model(
         modality: str = "vision",
         task_id: Optional[int] = None,
         x_unlabeled_transductive: Optional[torch.Tensor] = None,
+        ridge_cv: str = "none",
 ) -> nn.Module:
     ghn.eval()
     model.eval()
@@ -2454,8 +2643,8 @@ def synthesize_complete_model(
             x_s_dev, y_s_dev, modality, task_id=task_id, compact_train=False
         )
         h_supp = _extract_features_chunked(model, x_aug, chunk_size=256)
-        w_ridge, feat_mean, feat_std, beta_norm = ghn.build_ridge_weights(
-            h_supp, y_aug, num_classes, z_dataset=z_aug
+        w_ridge, feat_mean, feat_std, beta_norm = _fit_ridge_head(
+            ghn, h_supp, y_aug, num_classes, z_aug, ridge_cv, n_orig=x_s_dev.size(0)
         )
 
         # Optional parameter-free transductive prototype refinement
@@ -2472,8 +2661,8 @@ def synthesize_complete_model(
                 x_comb = torch.cat([x_aug, x_unlab_dev[keep]], dim=0)
                 y_comb = torch.cat([y_aug, pseudo_y[keep]], dim=0)
                 h_comb = _extract_features_chunked(model, x_comb, chunk_size=256)
-                w_ridge, feat_mean, feat_std, beta_norm = ghn.build_ridge_weights(
-                    h_comb, y_comb, num_classes, z_dataset=z_aug
+                w_ridge, feat_mean, feat_std, beta_norm = _fit_ridge_head(
+                    ghn, h_comb, y_comb, num_classes, z_aug, ridge_cv, n_orig=None
                 )
 
         setattr(
