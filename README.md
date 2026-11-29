@@ -31,24 +31,26 @@ All reported zero-shot results use **zero target gradient updates**.
 
 ![Doubly Zero-Shot Generalization](assets/02_doubly_zero_shot_generalization.png)
 
-| Regime | Dataset | Unseen Target Architecture | Classes | Chance | Zero-Shot Acc. |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| Seen Dataset | `MNIST` | `WideResNet2D (32-64-128)` | 10 | 10.0% | **95.2%** |
-| Seen Dataset | `FashionMNIST` | `MLPMixer-128` | 10 | 10.0% | **74.1%** |
-| Seen Dataset | `SVHN` | `WideResNet2D (32-64-128)` | 10 | 10.0% | **74.3%** |
-| Seen Dataset | `CIFAR-10` | `WideResNet2D (32-64-128)` | 10 | 10.0% | **55.2%** |
-| Seen Dataset | `CIFAR100-10Way` | `WideResNet2D (32-64-128)` | 10 | 10.0% | **69.8%** |
-| Seen Dataset | `Text:Comp-Sci` | `CNN1D-128` | 2 | 50.0% | **89.2%** |
-| Seen Dataset | `Text:Sport-Pol` | `Transformer-64` | 2 | 50.0% | **94.4%** |
-| Seen Dataset | `TS:Waveforms` | `CNN1D-128` | 4 | 25.0% | **100.0%** |
-| Seen Dataset | `TS:MaunaLoaCO2` | `Transformer-64` | 3 | 33.3% | **78.7%** |
-| Held-Out Unseen | `UNSEEN:KMNIST` | `WideResNet2D (32-64-128)` | 10 | 10.0% | **67.1%** |
-| Held-Out Unseen | `UNSEEN:KMNIST` | `ResMLP-256` | 10 | 10.0% | **55.6%** |
-| Held-Out Unseen | `UNSEEN:CIFAR100-5Way` | `WideResNet2D (32-64-128)` | 5 | 20.0% | **71.0%** |
-| Held-Out Unseen | `UNSEEN:Text-MedRel` | `CNN1D-128` | 2 | 50.0% | **78.1%** |
-| Held-Out Unseen | `UNSEEN:Text-RelPol` | `Transformer-64` | 2 | 50.0% | **71.0%** |
-| Held-Out Unseen | `UNSEEN:SolarSunspots` | `CNN1D-128` | 3 | 33.3% | **85.4%** |
-| Held-Out Unseen | `UNSEEN:ElNino-SST` | `Transformer-64` | 3 | 33.3% | **72.7%** |
+
+| Regime          | Dataset                | Unseen Target Architecture | Classes | Chance | Random + Ridge | Zero-Shot Acc. |
+| :-------------- | :--------------------- | :------------------------- | :-----: | :----: | :------------: | :------------: |
+| Seen Dataset    | `MNIST`                | `WideResNet2D (32-64-128)` |   10    | 10.0%  |     92.5%      |   **95.2%**    |
+| Seen Dataset    | `FashionMNIST`         | `MLPMixer-128`             |   10    | 10.0%  |     70.5%      |   **74.1%**    |
+| Seen Dataset    | `SVHN`                 | `WideResNet2D (32-64-128)` |   10    | 10.0%  |     26.2%      |   **74.3%**    |
+| Seen Dataset    | `CIFAR-10`             | `WideResNet2D (32-64-128)` |   10    | 10.0%  |     40.9%      |   **55.2%**    |
+| Seen Dataset    | `CIFAR100-10Way`       | `WideResNet2D (32-64-128)` |   10    | 10.0%  |     56.4%      |   **69.8%**    |
+| Seen Dataset    | `Text:Comp-Sci`        | `CNN1D-128`                |    2    | 50.0%  | took too long  |   **89.2%**    |
+| Seen Dataset    | `Text:Sport-Pol`       | `Transformer-64`           |    2    | 50.0%  | took too long  |   **94.4%**    |
+| Seen Dataset    | `TS:Waveforms`         | `CNN1D-128`                |    4    | 25.0%  |     100.0%     |   **100.0%**   |
+| Seen Dataset    | `TS:MaunaLoaCO2`       | `Transformer-64`           |    3    | 33.3%  |     76.3%      |   **78.7%**    |
+| Held-Out Unseen | `UNSEEN:KMNIST`        | `WideResNet2D (32-64-128)` |   10    | 10.0%  |     65.4%      |   **67.1%**    |
+| Held-Out Unseen | `UNSEEN:KMNIST`        | `ResMLP-256`               |   10    | 10.0%  |     51.1%      |   **62.0%**    |
+| Held-Out Unseen | `UNSEEN:CIFAR100-5Way` | `WideResNet2D (32-64-128)` |    5    | 20.0%  |     59.0%      |   **71.0%**    |
+| Held-Out Unseen | `UNSEEN:Text-MedRel`   | `CNN1D-128`                |    2    | 50.0%  | took too long  |   **78.1%**    |
+| Held-Out Unseen | `UNSEEN:Text-RelPol`   | `Transformer-64`           |    2    | 50.0%  | took too long  |   **71.0%**    |
+| Held-Out Unseen | `UNSEEN:SolarSunspots` | `CNN1D-128`                |    3    | 33.3%  |     88.4%      |   **85.4%**    |
+| Held-Out Unseen | `UNSEEN:ElNino-SST`    | `Transformer-64`           |    3    | 33.3%  |     71.9%      |   **75.2%**    |
+
 
 ---
 
